@@ -1,129 +1,169 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"os"
+	"strings"
+	"unicode/utf8"
 
-	"github.com/charmbracelet/huh"
 	"github.com/compilyator/VNTU_GoLang/labs/Lab2Data/population"
+	"github.com/tvixven/country-population-analyzer/analyzer"
+)
+
+const (
+	appName        = "country-population-analyzer"
+	appVersion     = "1.0.0"
+	variantInfo    = "Аналіз чисельності населення країн (пакет population)"
+	maxSubjectLen  = 100
+	exitSuccess    = 0
+	exitDataError  = 1
+	exitUsageError = 2
 )
 
 func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Помилка: не вказано підкоманду. Використовуйте 'help' для довідки.")
+		return exitUsageError
+	}
+
+	subcommand := args[0]
+	switch subcommand {
+	case "help", "-h", "--help":
+		printHelp(stdout)
+		return exitSuccess
+	case "version":
+		fmt.Fprintf(stdout, "%s версія %s\n", appName, appVersion)
+		return exitSuccess
+	case "analyze":
+		return runAnalyze(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "Помилка: невідома підкоманда %q. Використовуйте 'help' для довідки.\n", subcommand)
+		return exitUsageError
+	}
+}
+
+func printHelp(w io.Writer) {
+	fmt.Fprintf(w, "Програма: %s\n", appName)
+	fmt.Fprintf(w, "Наскрізний варіант: %s\n\n", variantInfo)
+	fmt.Fprintln(w, "Використання:")
+	fmt.Fprintln(w, "  analyze --count <5..100> --subject <країна> [--seed <число>]")
+	fmt.Fprintln(w, "  help")
+	fmt.Fprintln(w, "  version")
+	fmt.Fprintln(w, "\nПрапорці для analyze:")
+	fmt.Fprintln(w, "  --count    Кількість значень для генерації (від 5 до 100 включно, обов'язковий)")
+	fmt.Fprintln(w, "  --subject  Назва країни (непорожній рядок до 100 символів, обов'язковий)")
+	fmt.Fprintln(w, "  --seed     Початкове значення генератора для відтворюваності (необов'язковий)")
+}
+
+func runAnalyze(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("analyze", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
 	var count int
-	var country string
+	var subject string
+	var seed int64
 
-	fmt.Print("Введіть кількість значень (від 5 до 100): ")
-	_, err := fmt.Scan(&count)
-	if err != nil || count < 5 || count > 100 {
-		fmt.Println("Помилка: кількість має бути від 5 до 100")
-		return
+	fs.IntVar(&count, "count", 0, "кількість значень (від 5 до 100)")
+	fs.StringVar(&subject, "subject", "", "предметний параметр (назва країни)")
+	fs.Int64Var(&seed, "seed", 0, "seed для відтворюваної генерації (необов'язковий)")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitSuccess
+		}
+		return exitUsageError
 	}
 
-	// Інтерактивне меню huh для вибору країни
-	errHuh := huh.NewForm(
-		huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Оберіть країну (Стрілки Вгору/Вниз, Enter для вибору):").
-				Options(
-					huh.NewOption("Україна (Ukraine)", "Ukraine"),
-					huh.NewOption("Польща (Poland)", "Poland"),
-					huh.NewOption("Німеччина (Germany)", "Germany"),
-					huh.NewOption("Зламати програму порожньою назвою (для тесту)", ""),
-				).
-				Value(&country),
-		),
-	).Run()
-	if errHuh != nil {
-		fmt.Println("Помилка меню:", errHuh)
-		return
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Помилка: зайві позиційні аргументи: %v\n", fs.Args())
+		return exitUsageError
 	}
 
-	values, err := population.Generate(count, country)
+	provided := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		provided[f.Name] = true
+	})
+
+	if !provided["count"] {
+		fmt.Fprintln(stderr, "Помилка: обов'язковий прапорець --count не вказано")
+		return exitUsageError
+	}
+	if !provided["subject"] {
+		fmt.Fprintln(stderr, "Помилка: обов'язковий прапорець --subject не вказано")
+		return exitUsageError
+	}
+
+	if count < analyzer.MinSampleSize || count > analyzer.MaxSampleSize {
+		fmt.Fprintf(stderr, "Помилка: значення --count має бути від %d до %d включно (отримано %d)\n",
+			analyzer.MinSampleSize, analyzer.MaxSampleSize, count)
+		return exitUsageError
+	}
+
+	cleanSubject := strings.TrimSpace(subject)
+	if cleanSubject == "" {
+		fmt.Fprintln(stderr, "Помилка: значення --subject не може бути порожнім після очищення пробілів")
+		return exitUsageError
+	}
+	if utf8.RuneCountInString(cleanSubject) > maxSubjectLen {
+		fmt.Fprintf(stderr, "Помилка: довжина --subject перевищує %d символів\n", maxSubjectLen)
+		return exitUsageError
+	}
+
+	var rawValues []int
+	var genErr error
+	if provided["seed"] {
+		rawValues, genErr = population.GenerateWithSeed(count, cleanSubject, seed)
+	} else {
+		rawValues, genErr = population.Generate(count, cleanSubject)
+	}
+
+	if genErr != nil {
+		fmt.Fprintf(stderr, "Помилка генератора даних: %v\n", genErr)
+		return exitDataError
+	}
+
+	series, err := analyzer.NewPopulationSeries(cleanSubject, rawValues)
 	if err != nil {
-		fmt.Println("Помилка генератора:", err)
-		return
+		fmt.Fprintf(stderr, "Помилка валідації отриманих даних: %v\n", err)
+		return exitDataError
 	}
 
-	fmt.Printf("Отримані дані (тис. осіб): %v\n", values)
-
-	minVal, maxVal, sum := values[0], values[0], 0
-	categories := map[string]int{
-		"Мала країна":        0,
-		"Середня країна":     0,
-		"Велика країна":      0,
-		"Дуже велика країна": 0,
+	report, err := series.Analyze()
+	if err != nil {
+		fmt.Fprintf(stderr, "Помилка аналізу даних: %v\n", err)
+		return exitDataError
 	}
 
-	for _, v := range values {
-		sum += v
-		if v < minVal {
-			minVal = v
+	printReport(stdout, report)
+	return exitSuccess
+}
+
+func printReport(w io.Writer, r analyzer.AnalysisReport) {
+	fmt.Fprintf(w, "Країна: %s\n", r.Country)
+	fmt.Fprintf(w, "Кількість значень: %d\n", r.Count)
+	fmt.Fprintf(w, "Сума (тис. осіб): %d\n", r.Sum)
+	fmt.Fprintf(w, "Мінімум (тис. осіб): %d\n", r.Min)
+	fmt.Fprintf(w, "Максимум (тис. осіб): %d\n", r.Max)
+	fmt.Fprintf(w, "Середнє (тис. осіб): %.2f\n\n", r.Average)
+
+	fmt.Fprintln(w, "Розподіл за категоріями:")
+	for _, cat := range r.Categories {
+		fmt.Fprintf(w, "  %s: %d\n", cat.Name, cat.Count)
+	}
+
+	fmt.Fprintln(w, "\nПовторювані значення:")
+	if len(r.Duplicates) == 0 {
+		fmt.Fprintln(w, "  Повторів не знайдено")
+	} else {
+		for _, dup := range r.Duplicates {
+			fmt.Fprintf(w, "  %d тис. осіб — %d раз(ів)\n", dup.Value, dup.Count)
 		}
-		if v > maxVal {
-			maxVal = v
-		}
-		switch {
-		case v <= 5000:
-			categories["Мала країна"]++
-		case v <= 25000:
-			categories["Середня країна"]++
-		case v <= 60000:
-			categories["Велика країна"]++
-		default:
-			categories["Дуже велика країна"]++
-		}
-	}
-
-	avg := float64(sum) / float64(len(values))
-
-	fmt.Printf("Мінімум: %d\n", minVal)
-	fmt.Printf("Максимум: %d\n", maxVal)
-	fmt.Printf("Сума: %d\n", sum)
-	fmt.Printf("Середнє: %.2f\n\n", avg)
-
-	fmt.Println("Категорії:")
-	for _, k := range []string{"Мала країна", "Середня країна", "Велика країна", "Дуже велика країна"} {
-		fmt.Printf("  %s: %d\n", k, categories[k])
-	}
-
-	// Пошук повторів двома способами
-	dupNested := 0
-	for i := 0; i < len(values); i++ {
-		for j := i + 1; j < len(values); j++ {
-			if values[i] == values[j] {
-				dupNested++
-				break
-			}
-		}
-	}
-
-	freqMap := make(map[int]int)
-	for _, v := range values {
-		freqMap[v]++
-	}
-	dupMap := 0
-	for _, c := range freqMap {
-		if c > 1 {
-			dupMap++
-		}
-	}
-
-	fmt.Printf("\nКількість повторів (вкладені цикли): %d\n", dupNested)
-	fmt.Printf("Кількість повторів (через map): %d\n", dupMap)
-
-	fmt.Println("\n--- ОБОВ'ЯЗКОВІ ПЕРЕВІРКИ ---")
-	_, emptyErr := population.Generate(5, "")
-	if emptyErr != nil {
-		fmt.Println("1. Порожня країна повертає error: Успіх")
-	}
-
-	s1, _ := population.GenerateWithSeed(5, country, 42)
-	s2, _ := population.GenerateWithSeed(5, country, 42)
-	if fmt.Sprintf("%v", s1) == fmt.Sprintf("%v", s2) {
-		fmt.Println("2. Однакові seed дають однакові зрізи: УСПІХ")
-	}
-
-	s3, _ := population.GenerateWithSeed(5, country, 99)
-	if fmt.Sprintf("%v", s1) != fmt.Sprintf("%v", s3) {
-		fmt.Println("3. Зміна seed змінює зріз: УСПІХ")
 	}
 }
