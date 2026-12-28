@@ -1,4 +1,4 @@
-module country-population-analyzer
+module github.com/tvixven/country-population-analyzer
 
 go 1.27.5
 
