@@ -74,6 +74,13 @@ func (s PopulationSeries) Country() string {
 	return s.country
 }
 
+// Values повертає копію зрізу первинних значень населення у вихідному порядку.
+func (s PopulationSeries) Values() []PopulationCount {
+	res := make([]PopulationCount, len(s.values))
+	copy(res, s.values)
+	return res
+}
+
 // Analyze виконує повний аналіз серії даних та повертає звіт.
 func (s PopulationSeries) Analyze() (AnalysisReport, error) {
 	if len(s.values) < MinSampleSize {
