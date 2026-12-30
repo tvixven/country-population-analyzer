@@ -53,15 +53,15 @@ func printHelp(w io.Writer) {
 	fmt.Fprintf(w, "Програма: %s\n", appName)
 	fmt.Fprintf(w, "Наскрізний варіант: %s\n\n", variantInfo)
 	fmt.Fprintln(w, "Використання:")
-	fmt.Fprintln(w, "  analyze --count <5..100> --subject <країна> [--seed <число>]")
+	fmt.Fprintln(w, "  analyze --count <5..100> --subject <країна> [--seed <число>] [--summary]")
 	fmt.Fprintln(w, "  help")
 	fmt.Fprintln(w, "  version")
 	fmt.Fprintln(w, "\nПрапорці для analyze:")
 	fmt.Fprintln(w, "  --count    Кількість значень для генерації (від 5 до 100 включно, обов'язковий)")
 	fmt.Fprintln(w, "  --subject  Назва країни (непорожній рядок до 100 символів, обов'язковий)")
 	fmt.Fprintln(w, "  --seed     Початкове значення генератора для відтворюваності (необов'язковий)")
+	fmt.Fprintln(w, "  --summary  Стислий вивід: лише країна, кількість, мінімум, максимум і середнє (необов'язковий)")
 }
-
 func runAnalyze(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("analyze", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -69,10 +69,12 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 	var count int
 	var subject string
 	var seed int64
+	var summary bool
 
 	fs.IntVar(&count, "count", 0, "кількість значень (від 5 до 100)")
 	fs.StringVar(&subject, "subject", "", "предметний параметр (назва країни)")
 	fs.Int64Var(&seed, "seed", 0, "seed для відтворюваної генерації (необов'язковий)")
+	fs.BoolVar(&summary, "summary", false, "стислий режим виводу звіту (необов'язковий)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -141,17 +143,21 @@ func runAnalyze(args []string, stdout, stderr io.Writer) int {
 		return exitDataError
 	}
 
-	printReport(stdout, report)
+	printReport(stdout, report, summary)
 	return exitSuccess
 }
 
-func printReport(w io.Writer, r analyzer.AnalysisReport) {
+func printReport(w io.Writer, r analyzer.AnalysisReport, summary bool) {
 	fmt.Fprintf(w, "Країна: %s\n", r.Country)
 	fmt.Fprintf(w, "Кількість значень: %d\n", r.Count)
-	fmt.Fprintf(w, "Сума (тис. осіб): %d\n", r.Sum)
 	fmt.Fprintf(w, "Мінімум (тис. осіб): %d\n", r.Min)
 	fmt.Fprintf(w, "Максимум (тис. осіб): %d\n", r.Max)
-	fmt.Fprintf(w, "Середнє (тис. осіб): %.2f\n\n", r.Average)
+	fmt.Fprintf(w, "Середнє (тис. осіб): %.2f\n", r.Average)
+	if summary {
+		return
+	}
+
+	fmt.Fprintf(w, "Сума (тис. осіб): %d\n\n", r.Sum)
 
 	fmt.Fprintln(w, "Розподіл за категоріями:")
 	for _, cat := range r.Categories {
