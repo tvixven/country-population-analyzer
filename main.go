@@ -71,6 +71,8 @@ func runWithDeps(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		return exitSuccess
 	case "analyze":
 		return runAnalyze(args[1:], stdout, stderr, deps)
+	case "compare":
+		return runCompare(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "Помилка: невідома підкоманда %q. Використовуйте 'help' для довідки.\n", subcommand)
 		return exitUsageError
@@ -332,4 +334,41 @@ func printReport(w io.Writer, r analyzer.AnalysisReport) {
 			fmt.Fprintf(w, "  %d тис. осіб — %d раз(ів)\n", dup.Value, dup.Count)
 		}
 	}
+}
+func runCompare(args []string, stdout, stderr io.Writer) int {
+	_ = stdout
+
+	fs := flag.NewFlagSet("compare", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	var firstPath string
+	var secondPath string
+	var outPath string
+	var overwrite bool
+
+	fs.StringVar(&firstPath, "first", "", "шлях до першого JSON-набору")
+	fs.StringVar(&secondPath, "second", "", "шлях до другого JSON-набору")
+	fs.StringVar(&outPath, "out", "", "шлях до вихідного JSON-звіту")
+	fs.BoolVar(&overwrite, "overwrite", false, "перезаписати вихідний файл, якщо він уже існує")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return exitSuccess
+		}
+		return exitUsageError
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "Помилка: зайві позиційні аргументи: %v\n", fs.Args())
+		return exitUsageError
+	}
+	if strings.TrimSpace(firstPath) == "" || strings.TrimSpace(secondPath) == "" || strings.TrimSpace(outPath) == "" {
+		fmt.Fprintln(stderr, "Помилка: прапорці --first, --second та --out є обов'язковими")
+		return exitUsageError
+	}
+
+	if err := compareSavedDatasets(firstPath, secondPath, outPath, overwrite); err != nil {
+		fmt.Fprintf(stderr, "Помилка порівняння наборів: %v\n", err)
+		return exitDataError
+	}
+	return exitSuccess
 }
